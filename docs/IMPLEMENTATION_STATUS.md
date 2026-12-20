@@ -69,7 +69,7 @@ To check that the tests protect the guarantees rather than only exercise the cod
 | 10 | FastAPI | **Pending** | Not installed |
 | 11 | LLM engineering | **Pending** | No model access |
 | 12 | RAG and AI agents | **Pending** | Not started |
-| 13 | Docker and CI/CD | **Partial** | CI workflow for Ubuntu and Windows on Python 3.11 and 3.13, **not yet run on GitHub**. No Dockerfile (daemon not running). |
+| 13 | Docker and CI/CD | **Partial** | CI runs on GitHub Actions for Ubuntu and Windows, Python 3.11 and 3.13: **4 of 4 jobs passed** on commit `236edcd`. No Dockerfile (daemon not running). |
 | 14 | Data quality, security and observability | **Partial** | 28 checks, atomic publication, quarantine, lock, run log, exit codes. **Alerting and access control pending.** |
 
 ## Test execution report
@@ -136,7 +136,7 @@ The pipeline is about 1.8 times slower than in version 0.2.0 (3.3 s). The cost c
 - **Stale lock.** A run killed hard leaves `pipeline.lock` behind. Removing it is manual, and the exit message says so. Automatic stale-lock detection is pending.
 - **Full refresh** rebuilds everything on each run. It does not scale to a long history and needs incremental loading.
 - **Surrogate keys** from `ROW_NUMBER()` are stable only while the set of natural keys is stable.
-- **Windows** behaviour is covered by the CI matrix. It was not run on a real Windows machine here. Replacing an open file fails on Windows, which is why the candidate connection is closed before promotion.
+- **Windows** behaviour is covered by the CI matrix, which passed on `windows-latest` for Python 3.11 and 3.13. It was not run on a physical Windows machine here. Replacing an open file fails on Windows, which is why the candidate connection is closed before promotion.
 - **Parsing speed** is lower than vectorised parsing would give. Acceptable for this volume.
 - **Coverage** is measured approximately, as described above. No formal lint tool ran, because ruff and flake8 are not installed.
 - **No LICENSE file.** The repository has none, so reuse rights are not granted. Choosing a license is a decision for the owner.
@@ -145,7 +145,6 @@ The pipeline is about 1.8 times slower than in version 0.2.0 (3.3 s). The cost c
 
 1. Obtain the project specification and map the work to G0–G8.
 2. Decide the license.
-3. Run the CI workflow on GitHub and confirm the four jobs pass. Until then, CI is not verified remotely.
 4. Push the tag `v0.3.0` to the remote (not done in this session; the proxy refused pushes of tags).
 5. Incremental loading with a watermark and MERGE, replacing the full refresh.
 6. Automatic stale-lock detection.

@@ -35,6 +35,7 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 - Mutation tests: removing the quality gate before publication, removing the amount bound, changing dedupe to keep the last occurrence, and removing the lock each make the suite fail.
 - Reproduction of the destructive failure on the new code: the published warehouse is unchanged.
 - 200,000 orders in 5.8 s, with 330 MB peak memory.
+- GitHub Actions CI: 4 of 4 jobs passed (Ubuntu and Windows, Python 3.11 and 3.13) on commit 236edcd.
 
 ## [0.2.0] — audit and hardening
 
