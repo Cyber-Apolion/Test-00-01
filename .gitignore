@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Test and tooling caches
+.pytest_cache/
+.coverage
+
+# Generated data and warehouse (reproducible from scripts/run_pipeline.py)
+data/raw/
+warehouse/
+*.sqlite
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
