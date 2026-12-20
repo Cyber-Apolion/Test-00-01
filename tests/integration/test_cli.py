@@ -22,13 +22,12 @@ def _run(*args):
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=120)
 
 
-def test_generate_then_run_exits_zero(tmp_path):
+def test_generate_then_run_exits_zero_and_publishes(tmp_path):
     src, db = tmp_path / "raw", tmp_path / "wh" / "apolion.sqlite"
-    gen = _run("generate", "--source", str(src), "--seed", "3")
-    assert gen.returncode == 0, gen.stderr
+    assert _run("generate", "--source", str(src), "--seed", "3").returncode == 0
     run = _run("run", "--source", str(src), "--db", str(db))
     assert run.returncode == 0, run.stderr
-    assert "OK" in run.stdout and db.exists()
+    assert "published" in run.stdout and db.exists()
 
 
 def test_all_generates_only_when_sources_are_missing(tmp_path):
@@ -48,16 +47,42 @@ def test_missing_source_exits_two_with_a_clear_message(tmp_path):
     assert "Traceback" not in result.stderr
 
 
-def test_critical_failure_exits_one(monkeypatch, tmp_path, capsys):
+def test_a_held_lock_exits_three_and_leaves_the_lock_alone(tmp_path):
+    src, db = tmp_path / "raw", tmp_path / "wh.sqlite"
+    _run("generate", "--source", str(src))
+    lock = tmp_path / "pipeline.lock"
+    lock.write_text("999", encoding="ascii")
+    result = _run("run", "--source", str(src), "--db", str(db))
+    assert result.returncode == 3, result.stderr
+    assert "LOCKED" in result.stderr
+    assert lock.exists()
+
+
+def test_critical_failure_exits_one_and_reports_the_quarantine(monkeypatch, tmp_path, capsys):
     cli = _load_cli()
+    error = DataQualityError("critical data-quality checks failed: forced")
+    error.quarantine_path = tmp_path / "quarantine" / "apolion.batch.sqlite"
 
     def failing_pipeline(*_args, **_kwargs):
-        raise DataQualityError("critical data-quality checks failed: forced")
+        raise error
 
     monkeypatch.setattr(cli, "run_pipeline", failing_pipeline)
     code = cli.main(["run", "--source", str(tmp_path), "--db", str(tmp_path / "wh.sqlite")])
     assert code == cli.EXIT_DQ_FAILED == 1
-    assert "forced" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "forced" in err and "published warehouse unchanged" in err and "apolion.batch.sqlite" in err
+
+
+def test_unexpected_error_exits_four_without_a_traceback_on_stdout(monkeypatch, tmp_path, capsys):
+    cli = _load_cli()
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(cli, "run_pipeline", broken)
+    code = cli.main(["run", "--source", str(tmp_path), "--db", str(tmp_path / "wh.sqlite")])
+    assert code == cli.EXIT_INTERNAL == 4
+    assert "ValueError: unexpected" in capsys.readouterr().err
 
 
 def test_help_lists_commands():

@@ -1,9 +1,9 @@
-"""Source reading: encoding tolerance and the column contract."""
+"""Bronze reading: encoding tolerance, the column contract and raw text preservation."""
 
 import pytest
 
+from apolion.bronze import SchemaError, read_source, read_sources
 from apolion.config import SOURCE_SCHEMA
-from apolion.layers import SchemaError, read_source, read_sources
 
 
 def test_utf8_bom_from_windows_tools_is_tolerated(tmp_path):
@@ -17,11 +17,10 @@ def test_utf8_bom_from_windows_tools_is_tolerated(tmp_path):
 def test_extra_columns_are_allowed_and_preserved(tmp_path):
     header = ",".join(SOURCE_SCHEMA["products"]) + ",extra_note"
     (tmp_path / "products.csv").write_text(header + "\n1,P,Software,10.00,hello\n", encoding="utf-8")
-    frame = read_source(tmp_path, "products")
-    assert "extra_note" in frame.columns
+    assert "extra_note" in read_source(tmp_path, "products").columns
 
 
-def test_missing_required_column_raises_schema_error(tmp_path):
+def test_missing_required_column_raises_schema_error_naming_it(tmp_path):
     (tmp_path / "products.csv").write_text("product_id,product_name\n1,P\n", encoding="utf-8")
     with pytest.raises(SchemaError) as exc:
         read_source(tmp_path, "products")

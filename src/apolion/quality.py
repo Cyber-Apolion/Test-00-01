@@ -1,10 +1,12 @@
 """Data-quality checks.
 
-Each check is a SQL statement that returns the number of violating rows (or
-violations). Zero means the check passed. Checks carry a severity:
+Each check is a SQL statement returning the number of violations. Zero passes.
+Severities:
 
-* ``critical`` — a failure aborts the run after results are persisted.
-* ``warning``  — a failure is recorded but does not block publication.
+* ``critical`` — a failure stops the batch from being published (ADR-006, ADR-014).
+* ``warning``  — recorded for visibility; never blocks publication.
+
+Money checks use exact integer equality on cents (ADR-015), not a tolerance.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import pandas as pd
+
+from apolion.config import MAX_LINE_CENTS
 
 SEVERITIES = ("critical", "warning")
 
@@ -64,6 +68,8 @@ def run_checks(con: sqlite3.Connection, checks: list[DQCheck], batch_id: str, ru
 
 
 def persist_outcomes(con: sqlite3.Connection, outcomes: list[CheckOutcome]) -> None:
+    if not outcomes:
+        return
     df = pd.DataFrame([o.__dict__ for o in outcomes])
     df["passed"] = df["passed"].astype(int)
     df.to_sql("dq_results", con, if_exists="append", index=False)
@@ -76,17 +82,21 @@ def failed_critical(outcomes: list[CheckOutcome]) -> list[CheckOutcome]:
 def default_checks() -> list[DQCheck]:
     checks: list[DQCheck] = []
 
-    # Silver: keys, nulls, referential integrity and bronze->silver reconciliation.
+    # Bronze and silver: non-empty input, keys, and row conservation for each entity.
     for entity, key in (("customers", "customer_id"), ("products", "product_id"), ("orders", "order_id")):
-        checks.append(
+        checks += [
+            DQCheck(
+                f"bronze_{entity}_not_empty",
+                f"bronze_{entity}",
+                "critical",
+                f"SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END FROM bronze_{entity}",
+            ),
             DQCheck(
                 f"silver_{entity}_pk_unique",
                 f"silver_{entity}",
                 "critical",
                 f"SELECT COUNT(*) - COUNT(DISTINCT {key}) FROM silver_{entity}",
-            )
-        )
-        checks.append(
+            ),
             DQCheck(
                 f"silver_{entity}_reconciles_bronze",
                 f"silver_{entity}",
@@ -94,22 +104,40 @@ def default_checks() -> list[DQCheck]:
                 f"SELECT ABS((SELECT COUNT(*) FROM bronze_{entity}) "
                 f"- (SELECT COUNT(*) FROM silver_{entity}) "
                 f"- (SELECT COUNT(*) FROM silver_rejects WHERE table_name = '{entity}'))",
-            )
-        )
+            ),
+        ]
 
     checks += [
+        DQCheck(
+            "silver_products_positive_price",
+            "silver_products",
+            "critical",
+            "SELECT COUNT(*) FROM silver_products WHERE list_price_cents <= 0",
+        ),
         DQCheck(
             "silver_orders_no_null_keys",
             "silver_orders",
             "critical",
             "SELECT COUNT(*) FROM silver_orders WHERE order_id IS NULL OR customer_id IS NULL "
-            "OR product_id IS NULL OR order_date IS NULL OR line_amount IS NULL",
+            "OR product_id IS NULL OR order_date IS NULL OR line_amount_cents IS NULL",
         ),
         DQCheck(
             "silver_orders_positive_amount",
             "silver_orders",
             "critical",
-            "SELECT COUNT(*) FROM silver_orders WHERE line_amount <= 0",
+            "SELECT COUNT(*) FROM silver_orders WHERE line_amount_cents <= 0",
+        ),
+        DQCheck(
+            "silver_orders_amount_matches_quantity_times_price",
+            "silver_orders",
+            "critical",
+            "SELECT COUNT(*) FROM silver_orders WHERE line_amount_cents <> quantity * unit_price_cents",
+        ),
+        DQCheck(
+            "silver_orders_amount_within_bound",
+            "silver_orders",
+            "critical",
+            f"SELECT COUNT(*) FROM silver_orders WHERE ABS(line_amount_cents) > {MAX_LINE_CENTS}",
         ),
         DQCheck(
             "silver_orders_customer_fk",
@@ -125,33 +153,40 @@ def default_checks() -> list[DQCheck]:
             "SELECT COUNT(*) FROM silver_orders o LEFT JOIN silver_products p "
             "ON p.product_id = o.product_id WHERE p.product_id IS NULL",
         ),
-        DQCheck(
-            "silver_customers_email_present",
-            "silver_customers",
-            "warning",
-            "SELECT COUNT(*) FROM silver_customers WHERE email IS NULL",
-        ),
-        DQCheck(
-            "silver_customers_name_present",
-            "silver_customers",
-            "warning",
-            "SELECT COUNT(*) FROM silver_customers WHERE name IS NULL",
-        ),
-        DQCheck(
-            "silver_customers_signup_date_valid",
-            "silver_customers",
-            "warning",
-            "SELECT COUNT(*) FROM silver_customers WHERE signup_date IS NULL",
-        ),
+        # Warnings: incomplete but usable records.
+        DQCheck("silver_customers_email_present", "silver_customers", "warning",
+                "SELECT COUNT(*) FROM silver_customers WHERE email IS NULL"),
+        DQCheck("silver_customers_name_present", "silver_customers", "warning",
+                "SELECT COUNT(*) FROM silver_customers WHERE name IS NULL"),
+        DQCheck("silver_customers_signup_date_valid", "silver_customers", "warning",
+                "SELECT COUNT(*) FROM silver_customers WHERE signup_date IS NULL"),
     ]
 
-    # Gold: dimensional integrity and revenue reconciliation back to silver.
+    # Gold: dimensional integrity, grain, and exact reconciliation back to silver.
     checks += [
+        DQCheck(
+            "gold_dim_customer_reconciles_silver",
+            "gold_dim_customer",
+            "critical",
+            "SELECT ABS((SELECT COUNT(*) FROM gold_dim_customer) - (SELECT COUNT(*) FROM silver_customers))",
+        ),
+        DQCheck(
+            "gold_dim_product_reconciles_silver",
+            "gold_dim_product",
+            "critical",
+            "SELECT ABS((SELECT COUNT(*) FROM gold_dim_product) - (SELECT COUNT(*) FROM silver_products))",
+        ),
         DQCheck(
             "gold_dim_customer_sk_unique",
             "gold_dim_customer",
             "critical",
             "SELECT COUNT(*) - COUNT(DISTINCT customer_sk) FROM gold_dim_customer",
+        ),
+        DQCheck(
+            "gold_fct_orders_grain_unique",
+            "gold_fct_orders",
+            "critical",
+            "SELECT COUNT(*) - COUNT(DISTINCT order_id) FROM gold_fct_orders",
         ),
         DQCheck(
             "gold_fct_orders_reconciles_silver",
@@ -166,17 +201,24 @@ def default_checks() -> list[DQCheck]:
             "SELECT COUNT(*) FROM gold_fct_orders WHERE customer_sk IS NULL OR product_sk IS NULL",
         ),
         DQCheck(
-            "gold_revenue_reconciles_silver",
+            "gold_fct_amount_reconciles_silver_exactly",
+            "gold_fct_orders",
+            "critical",
+            "SELECT CASE WHEN (SELECT COALESCE(SUM(line_amount_cents), 0) FROM gold_fct_orders) "
+            "<> (SELECT COALESCE(SUM(line_amount_cents), 0) FROM silver_orders) THEN 1 ELSE 0 END",
+        ),
+        DQCheck(
+            "gold_mart_revenue_reconciles_silver_exactly",
             "gold_mart_daily_revenue",
             "critical",
-            "SELECT CASE WHEN ABS(COALESCE((SELECT SUM(revenue) FROM gold_mart_daily_revenue), 0) "
-            "- COALESCE((SELECT SUM(line_amount) FROM silver_orders), 0)) > 0.01 THEN 1 ELSE 0 END",
+            "SELECT CASE WHEN (SELECT COALESCE(SUM(revenue_cents), 0) FROM gold_mart_daily_revenue) "
+            "<> (SELECT COALESCE(SUM(line_amount_cents), 0) FROM silver_orders) THEN 1 ELSE 0 END",
         ),
         DQCheck(
             "gold_mart_no_negative_revenue",
             "gold_mart_daily_revenue",
             "critical",
-            "SELECT COUNT(*) FROM gold_mart_daily_revenue WHERE revenue < 0",
+            "SELECT COUNT(*) FROM gold_mart_daily_revenue WHERE revenue_cents < 0",
         ),
     ]
     return checks
